@@ -23,8 +23,8 @@ Does not have private Discord data nor the GGUF model. Can probably be adapted t
 
 <table>
 <tr>
-<td><a href="screenshots/Screenshot 2025-09-23 at 12.33.38 AM.png"><img src="screenshots/Screenshot 2025-09-23 at 12.33.38 AM.png" width="300" alt="Screenshot 2025-09-23 at 12.33.38 AM"></a></td>
-<td><a href="screenshots/Screenshot 2025-09-24 at 7.01.09 PM.png"><img src="screenshots/Screenshot 2025-09-24 at 7.01.09 PM.png" width="300" alt="Screenshot 2025-09-24 at 7.01.09 PM"></a></td>
+<td><a href="screenshots/Screenshot 2025-09-23 at 12.58.52 PM.png"><img src="screenshots/Screenshot 2025-09-23 at 12.58.52 PM.png" width="300"></a></td>
+<td><a href="screenshots/Screenshot 2025-09-24 at 7.01.09 PM.png"><img src="screenshots/Screenshot 2025-09-24 at 7.01.09 PM.png" width="300"></a></td>
 </tr>
 </table>
 

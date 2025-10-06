@@ -1,0 +1,18 @@
+lancedb/
+cache/
+# Pyright generated:
+typings/
+.venv/
+.vscode/
+.DS_Store 
+client_secrets.json
+hf-token.txt
+.discord_token
+
+# Model too big, do not store ever
+# But original archive data ZIPPED is OK
+test-trainer/
+raw-data/Archive/
+
+__MACOSX
+__pycache__

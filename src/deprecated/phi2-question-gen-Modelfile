@@ -1,0 +1,7 @@
+FROM phi
+PARAMETER temperature 0.4
+PARAMETER num_predict 150
+PARAMETER stop "?"
+SYSTEM """
+You are an assistant whose job is to construct a question, for which the input might be the answer.
+"""

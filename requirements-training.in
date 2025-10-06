@@ -1,0 +1,8 @@
+transformers[torch]
+datasets
+accelerate
+pydrive2
+peft
+sentence-transformers
+scikit-learn
+numpy

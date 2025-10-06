@@ -1,0 +1,10 @@
+matplotlib
+umap-learn
+nltk
+feedparser
+flask
+lancedb
+pyarrow-stubs
+pandas-stubs
+discord.py
+llama-cpp-python

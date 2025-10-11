@@ -216,28 +216,36 @@ def _run_discord_bot(
 
                                 for chunk in chunks:
 
-                                    not_contextualized = '\n'.join([await msg_to_str(msg, False, channel, guild) for msg in chunk])
+                                    not_contextualized = '\n'.join([await msg_to_str(msg, False, channel) for msg in chunk])
                                     not_contextualized_copy = not_contextualized
 
-                                    contextualized = '\n'.join([await msg_to_str(msg, True, channel, guild) for msg in chunk]) \
+                                    contextualized = '\n'.join([await msg_to_str(msg, True, channel) for msg in chunk]) \
                                         + '\nI replied:'
-                                    mentions = set([mention for msg in chunk for mention in msg.mentions])
 
-                                    has_direct_mention = mentions_bot(bot_user.name, mentions)
+                                    direct_mentions = set()
+                                    mentionable = set()
+                                    for msg in chunk:
+                                        for mention in msg.mentions:
+                                            mentionable.add(mention)
+                                            direct_mentions.add(mention)
+                                        mentionable.add(msg.author)
+
+                                    has_direct_mention = mentions_bot(bot_user.name, direct_mentions)
                                     if has_direct_mention:
                                         print('Contains direct mention')
 
-                                    not_contextualized = process_original_content_mentions2(not_contextualized, mentions, bot_user.id)
-                                    contextualized = process_original_content_mentions2(contextualized, mentions, bot_user.id)
+                                    not_contextualized = process_original_content_mentions2(not_contextualized, direct_mentions, bot_user.id)
+                                    contextualized = process_original_content_mentions2(contextualized, direct_mentions, bot_user.id)
 
                                     print(f'Handling chunk, msg count {len(chunk)}')
 
                                     if not_contextualized is None or contextualized is None:
                                         print('Empty combined message, skipping chunk. This should only occur when the message is just the bot alias, pre-processed message:', not_contextualized_copy)
                                     else:
-                                        print(f'[Mentions] {[m.name for m in mentions]}')
+                                        print('[Mentionable]', [m.display_name for m in mentionable])
+                                        print(f'[Direct mentions] {[m.display_name for m in direct_mentions]}')
                                         try:
-                                            await handle_new_msgs(not_contextualized, contextualized, has_direct_mention, mentions, channel, guild)
+                                            await handle_new_msgs(not_contextualized, contextualized, has_direct_mention, mentionable, channel, guild)
                                         except Exception as e:
                                             print(f'on_new_messages failed, going to next chunk. {e}')
                             else:
@@ -270,9 +278,13 @@ def _run_discord_bot(
             not_contextualized: str,
             contextualized: str,
             has_direct_mention: bool,
-            mentions: set[discord.User | discord.Member],
+            mentionable: set[discord.User | discord.Member],
             channel: discord.TextChannel,
             guild: discord.Guild):
+
+        channel_key = get_channel_key(guild, channel)
+        # Rate limited for human responses changes the behaviour but doesn't completely disable responses
+        rate_limited, _ = is_channel_rate_limited(db, channel_key, MONOLOGUE_INTERVAL_SECONDS)
 
         write_directly = should_write_directly(channel, guild, write_channels_set)
         default_write_channel = guild_id_to_default_write_channel.get(guild.id)
@@ -295,15 +307,20 @@ def _run_discord_bot(
             contextualized,
             not_contextualized,
             db)
-        if response is None or (not has_direct_mention and score < NATURAL_RESPONSE_INTEREST_THRESHOLD):
+        is_irrelevant = score < NATURAL_RESPONSE_INTEREST_THRESHOLD
+        if response is None or (not has_direct_mention and rate_limited and is_irrelevant):
+            # If direct mention, then force respond
+            # If not spamming, than no reason to not talk, think of it as a different kind of cluster response
             print(f'\n\n[Irrelevant, silent ignore] Similarity = {score}\n', response)
         else:
             elaborate: bool
             full_response: str
             if score >= NATURAL_RESPONSE_ELABORATION_THRESHOLD1:
                 elaborate = True
-                tokens_approx = len(not_contextualized) // 3 
-                response2 = generator.generate_text(response, max(30, min(tokens_approx, 150)), False)
+                #tokens_approx = len(not_contextualized) // 3 
+                #response2 = generator.generate_text(response, max(30, min(tokens_approx, 150)), False)
+                # Commented out above after being unimpressed with more stupid looping WITHIN the elaboration
+                response2 = generator.generate_text(response, 60, False)
                 response3 = generator.generate_text(response2, 100, True)
                 extension = response2 + response3
                 # Read: get simple word percentage of extension in response
@@ -321,15 +338,20 @@ def _run_discord_bot(
                 elaborate = False
                 full_response = response
 
-            full_response = process_response_content_mentions(mentions, full_response, bot_user.name)
+            full_response = process_response_content_mentions(mentionable, full_response, bot_user.name)
             full_response = cast(str, generator.replace_urls(full_response))
             print('\n\n[Response] Channel', channel.name, ', Elaborate?', elaborate, ', Initial head score', score, \
                     '\n\n', response, '\n\n', full_response)
 
-            if not write_directly:
+            # If irrelevant, than not actually responding to quote, then don't print quote
+            if not write_directly and not is_irrelevant:
                 # If reading from channel A then responding in B, this looks better
-                quote = contextualized[:min(320, len(contextualized) - len('I replied:'))]
-                await channel_to_write.send(f'```{quote}...```')
+                #quote = contextualized[:min(320, len(contextualized) - len('I replied:'))]
+                #await channel_to_write.send(f'```{quote}...```')
+                # Disabling 320 cap and ..., confusing to read, and at the same time,
+                # lowering the chunk size due to too many topics 
+                quote = contextualized[:len(contextualized) - len('I replied:')]
+                await channel_to_write.send(f'```{quote}```')
             await gradually_type(channel_to_write, full_response)
 
             # See [Last sent timestamp logic]

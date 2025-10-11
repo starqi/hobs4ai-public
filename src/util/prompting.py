@@ -1,4 +1,6 @@
 
+import discord
+
 def contextualize_news(input: str) -> str:
     return f'I just read on the news: {input}\nI would say:'
 
@@ -11,6 +13,12 @@ def contextualize_prompt_for_convo(name: str, input: str) -> str:
 
 def contextualize_inject(injected: str, contextualized_prompt: str) -> str:
     return f"I thought: {injected}\n{contextualized_prompt}"
+
+# e.g. [Title / Desc] [Title2 / Desc2] This is a message.
+def get_content_with_embeds(m: discord.Message):
+    return m.content if len(m.embeds) <= 0 \
+            else ' '.join(['[' + (e.title or '') + ' / ' + (e.description or '') + ']' 
+                           for e in m.embeds if e.title or e.description]) + ' ' + m.content
 
 
 # Not working on special tokens anymore

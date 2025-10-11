@@ -1,26 +1,23 @@
 import asyncio
-from collections.abc import Awaitable
-from datetime import datetime, timezone
+from datetime import timezone
 import random
 import time
 import re
-from typing import Callable
 import discord
-from discord.ext import commands
 import requests
 import feedparser
 
 from ..data import DISCORD_USERNAME_TO_TRAINING_ALIAS, TRAINING_ALIAS_TO_DISCORD_USERNAME
 from ..util.reddit_types import RedditEntry, RedditFeed
 from ..tools.view_lancedb import MyDBConn, get_last_reddit_fetch_timestamp, get_last_sent_timestamp, reset_subreddit_rows, set_last_reddit_fetch_timestamp
-from ..util.utils import fatal, standard_now
-from .prompting import contextualize_prompt_for_convo
+from ..util.utils import standard_now
+from .prompting import contextualize_prompt_for_convo, get_content_with_embeds
 
 def process_original_content_mentions(message: discord.Message, bot_user_id: int | None = None) -> str | None:
     """
-    e.g. Hello <@123> and <@456> -> Hello @BurntDevil and @newguy, where @BurntDevil is actually @burnt on Discord (known person),
-    but @newguy is @newguy on Discord (unknown person). Now more LLM-readable.
-    Note tagging the bot is same as @newguy.
+    Replaces special <@123> syntax with @name, where @name prefers the training data version. 
+    If no training data version, it's the normal @display-name expected in Discord UI.
+    Removes the mention of the bot itself, no benefit to the LLM response.
     """
     return process_original_content_mentions2(message.content, set(message.mentions), bot_user_id)
 
@@ -38,37 +35,50 @@ def process_original_content_mentions2(
         content_substr = f'<@{m.id}>'
         training_alias = DISCORD_USERNAME_TO_TRAINING_ALIAS.get(m.name)
         if training_alias is None:
-            content = content.replace(content_substr, f'@{m.name}')
+            content = content.replace(content_substr, f'@{m.display_name}')
         else:
             content = content.replace(content_substr, training_alias)
     return content
 
-def get_training_alias_to_real_mention(mentions: set[discord.User | discord.Member], bot_user_name: str) -> list[tuple[str, str]]:
-    """
-    Maps training aliases to real Discord mention strings based on who was mentioned in the message.
-    """
-    training_alias_to_real_mention = []
-    mentioned_username_to_id = dict([(m.name, m.id) for m in mentions if m.name != bot_user_name])
-    if len(mentioned_username_to_id) >= 1:
-        mentioned_ids = [x[1] for x in mentioned_username_to_id.items()]
-        for alias, username in TRAINING_ALIAS_TO_DISCORD_USERNAME.items():
-            id_if_mentioned = mentioned_username_to_id.get(username)
-            if id_if_mentioned is None:
-                training_alias_to_real_mention.append((alias, f'<@{random.choice(mentioned_ids)}>'))
-            else:
-                training_alias_to_real_mention.append((alias, f'<@{id_if_mentioned}>'))
-    print('[Mention Map]', training_alias_to_real_mention)
-    return training_alias_to_real_mention
+def get_response_reverse_mention_map(
+    mentionable: set[discord.User | discord.Member], bot_user_name: str) -> list[tuple[str, str]]:
 
-def process_response_content_mentions(mentions: set[discord.User | discord.Member], bot_response: str, bot_user_name: str) -> str:
     """
-    e.g. Original mentions = mbx, ayb.
-    Then LLM output: Hello @Moglai Bap, @starqi, @wtfisthis -> Hello <@123>, <@456>, <@456>, 
-    where 456 is actually @ayb, 123 is mbx, because mbx mapped to the real person, then starqi, wtfisthis 
-    map to nobody, so it randomizes to ayb by chance.
+    If LLM randomly decides to generate a display name in `mentionable`, then it should end up tagging them.
+
+    In addition, if a common LLM training data alias is outputted, 
+    then it will try to tag that person, otherwise a random person in `mentionable` to at least tag someone. 
+
+    Both above can be true, meaning a training data person is tagged by both its training data name and current display name.
+
+    Bot will never be tagged.
+
+    Args:
+        mentionable: Not the same as "mentions" when reading from Discord.
+            This can be literally anybody mentionable by the bot,
+            but usually we don't have access to their ID if they weren't included in the original message.
     """
-    training_alias_to_real_mention = get_training_alias_to_real_mention(mentions, bot_user_name)
-    for alias, discord_mention_format in training_alias_to_real_mention:
+
+    reverse_map = []
+    mentionable_people = [m for m in mentionable if m.name != bot_user_name]
+    mentionable_name_to_id = dict([(m.name, m.id) for m in mentionable_people])
+    if len(mentionable_name_to_id) >= 1:
+        mentionable_ids = [x[1] for x in mentionable_name_to_id.items()]
+        for alias, name in TRAINING_ALIAS_TO_DISCORD_USERNAME.items():
+            id_if_mentioned = mentionable_name_to_id.get(name)
+            if id_if_mentioned is None:
+                reverse_map.append((alias, f'<@{random.choice(mentionable_ids)}>'))
+            else:
+                reverse_map.append((alias, f'<@{id_if_mentioned}>'))
+        for mp in mentionable_people:
+            reverse_map.append((f'@{mp.display_name}', f'<@{mp.id}>'))
+
+    print('[Reverse Mention Map]', reverse_map)
+    return reverse_map
+
+def process_response_content_mentions(mentionable: set[discord.User | discord.Member], bot_response: str, bot_user_name: str) -> str:
+    reverse_map = get_response_reverse_mention_map(mentionable, bot_user_name)
+    for alias, discord_mention_format in reverse_map:
         bot_response = bot_response.replace(alias, discord_mention_format)
     return bot_response
 
@@ -98,26 +108,6 @@ def mentions_bot(bot_user_name: str, mentions: set[discord.User | discord.Member
             return True
     return False
 
-async def get_contextualized_username(msg: discord.Message, guild: discord.Guild) -> str:
-    member: discord.Member
-    if isinstance(msg.author, discord.Member): # Member: the more narrow proper type for a person in a guild
-        member = msg.author
-    else:
-        _member = guild.get_member(msg.author.id) # From cache
-        if _member: 
-            member = _member
-        else:
-            try:
-                print('SLOW fetch_member', msg.author.name)
-                member = await guild.fetch_member(msg.author.id)
-                print('DEBUG cache test', guild.get_member(msg.author.id))
-            except discord.NotFound:
-                print(f'DEBUG Unexpected member ID not found, using Discord name {msg.author.name}')
-                return msg.author.name
-
-    #print('DEBUG nick vs name vs global vs display', member.nick, member.name, member.global_name, member.display_name)
-    return member.display_name # This is the one to use, matching real visuals
-
 def should_write_directly(
     channel_being_read: discord.TextChannel,
     guild_being_read: discord.Guild,
@@ -139,39 +129,37 @@ async def gradually_type(channel: discord.TextChannel, response: str):
                 await channel.send(l)
             await asyncio.sleep(1)
 
-async def msg_to_str(m: discord.Message, contextualize: bool, channel: discord.TextChannel, guild: discord.Guild) -> str:
+async def msg_to_str(m: discord.Message, contextualize: bool, channel: discord.TextChannel) -> str:
     """
     Converts a Discord message to 1 line in the input to the LLM. 
     Takes into account display name, embeds and quoting/replying to someone else.
-    The quoting is only 1 level deep and for the purpose of LLM, will look like the replied-to message was simply typed right above the response.
+    The quoting doesn't recurse and for the purpose of LLM, will look like the replied-to message was simply typed right above the response.
+    Also not bothering to handle mentions in the message being replied to, instead delete the mentions.
     Avoid newlines when separating embeds, this looks pretty confusing since newline is the natural separator between users in training data.
     If user types newlines themselves, it is ambiguous whether this is okay at the moment... but not too frequent.
     """
 
-    # e.g. [Title / Desc] [Title2 / Desc2] This is a message.
-    main_str = m.content if len(m.embeds) <= 0 \
-            else ' '.join(['[' + (e.title or '') + ' / ' + (e.description or '') + ']' 
-                            for e in m.embeds if e.title or e.description]) + ' ' + m.content
-    # e.g. mainDisplayName> [Title / Desc] [Title2 / Desc2] This is a message.
+    main_str = get_content_with_embeds(m)
     if contextualize:
-        main_username = await get_contextualized_username(m, guild)
-        main_str = contextualize_prompt_for_convo(main_username, main_str)
+        # e.g. mainDisplayName> [Title / Desc] [Title2 / Desc2] This is a message.
+        main_str = contextualize_prompt_for_convo(m.author.display_name, main_str)
 
     replied_to_str: str | None = None
     replied_to: discord.Message | None = await get_replied_to_msg(m, channel)
     if replied_to is not None:
+        replied_to_content = get_content_with_embeds(replied_to)
+        replied_to_content = re.sub(r'<@\d+>', '', replied_to_content)
         if contextualize:
-            replied_to_username = await get_contextualized_username(replied_to, guild)
-            # e.g. repliedToDisplayName> Original message WITHOUT bothering to recursively expand embeds and more replies
-            replied_to_str = contextualize_prompt_for_convo(replied_to_username, replied_to.content)
+            # e.g. repliedToDisplayName> Original message but not recursing, but has embeds
+            replied_to_str = contextualize_prompt_for_convo(replied_to.author.display_name, replied_to_content)
         else:
-            replied_to_str = replied_to.content
+            replied_to_str = replied_to_content
 
     # e.g. repliedTo> [Embed] Original\nresponder> [Embed] Response
     # e.g. [Embed] Original\n[Embed] Response
     return main_str if replied_to_str is None else replied_to_str + '\n' + main_str
 
-def chunk_whole_users(msgs: list[discord.Message], chunk_char_len: int = 600) -> list[list[discord.Message]]:
+def chunk_whole_users(msgs: list[discord.Message], chunk_char_len: int = 300) -> list[list[discord.Message]]:
     """
     Groups messages into chunks/conversations but starts a new chunk at author transitions
     and when current chunk/conversation is too big.

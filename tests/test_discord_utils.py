@@ -10,9 +10,9 @@ sys.modules['discord.ext'] = MagicMock()
 from src.data import TRAINING_ALIAS_TO_DISCORD_USERNAME
 from src.util.discord_utils import (
     chunk_whole_users,
+    get_response_reverse_mention_map,
     process_original_content_mentions,
     process_response_content_mentions,
-    get_training_alias_to_real_mention,
 )
 
 class TestDiscordUtils(unittest.TestCase):
@@ -21,65 +21,66 @@ class TestDiscordUtils(unittest.TestCase):
     mock_user_unknown: Mock
     mock_user_burntdevil: Mock
     mock_bot_user: Mock
-    mock_message: Mock
-    mock_message2: Mock
-    
+
     def __init__(self, methodName: str):
         super().__init__(methodName)
         random.seed(42)
         
         self.mock_user_mbx = Mock()
         self.mock_user_mbx.name = 'mbx'
+        self.mock_user_mbx.display_name = 'Mbx'
         self.mock_user_mbx.id = 123456789
         
         self.mock_user_starqi = Mock()
         self.mock_user_starqi.name = 'starqi'
+        self.mock_user_starqi.display_name = 'Starqi'
         self.mock_user_starqi.id = 987654321
         
         self.mock_user_unknown = Mock()
         self.mock_user_unknown.name = 'unknown_user'
+        self.mock_user_unknown.display_name = 'Unknown_user'
         self.mock_user_unknown.id = 555555555
         
         self.mock_user_burntdevil = Mock()
         self.mock_user_burntdevil.name = 'burntdevil'
+        self.mock_user_burntdevil.display_name = 'Burntdevil'
         self.mock_user_burntdevil.id = 777777777
         
         self.mock_bot_user = Mock()
         self.mock_bot_user.name = 'hobs4ai'
+        self.mock_bot_user.display_name = 'Hobs4ai'
         self.mock_bot_user.id = 111111111
-        
-        self.mock_message = Mock()
-        self.mock_message.content = "Hello <@123456789> and <@987654321>!"
-        self.mock_message.mentions = [self.mock_user_mbx, self.mock_user_starqi]
-
-        self.mock_message2 = Mock()
-        self.mock_message2.content = "We are <@777777777> and <@555555555>, hi <@111111111>, fakeID <@999999999>"
-        self.mock_message2.mentions = [self.mock_user_burntdevil, self.mock_user_unknown, self.mock_bot_user]
 
 class TestProcessOriginalContentMentions(TestDiscordUtils):
 
+    def __init__(self, methodName: str):
+        super().__init__(methodName)
+        self.mock_message: Mock = Mock()
+        self.mock_message.content = "Hello <@123456789> and <@987654321>!"
+        self.mock_message.mentions = [self.mock_user_mbx, self.mock_user_starqi]
+
     def test_known_unknown_bot_and_fake_id(self):
-        """Notably, the removal of the bot ID itself because it is always tagged, and the fake ID remains"""
-        result = process_original_content_mentions(self.mock_message2, self.mock_bot_user.id)
-        self.assertEqual(result, "We are @BurntDevil and @unknown_user, hi , fakeID <@999999999>")
+        """Test bot ID is removed (not translated), fake ID is unprocessed"""
+        mock_message2 = Mock()
+        mock_message2.content = "We are <@777777777> and <@555555555>, hi <@111111111>, fakeID <@999999999>"
+        mock_message2.mentions = [self.mock_user_burntdevil, self.mock_user_unknown, self.mock_bot_user]
+        result = process_original_content_mentions(mock_message2, self.mock_bot_user.id)
+        self.assertEqual(result, "We are @BurntDevil and @Unknown_user, hi , fakeID <@999999999>")
     
     def test_known_users_get_training_aliases(self):
-        """Test that known Discord users get replaced with their training aliases"""
+        """Test that known Discord users get replaced with their training aliases, not Discord display name!"""
         result = process_original_content_mentions(self.mock_message)
-        
-        # mbx should become @mbx (from reverse mapping)
-        # starqi should become @starqi
         expected = "Hello @mbx and @starqi!"
         self.assertEqual(result, expected)
     
     def test_unknown_users_keep_discord_names(self):
-        """Test that unknown Discord users keep their Discord names with @ prefix"""
+        """Test that unknown Discord users keep their Discord display names"""
         self.mock_message.content = "Hello <@555555555>!"
         self.mock_message.mentions = [self.mock_user_unknown]
         
         result = process_original_content_mentions(self.mock_message)
         
-        expected = "Hello @unknown_user!"
+        expected = "Hello @Unknown_user!"
         self.assertEqual(result, expected)
     
     def test_mixed_known_and_unknown_users(self):
@@ -89,7 +90,7 @@ class TestProcessOriginalContentMentions(TestDiscordUtils):
         
         result = process_original_content_mentions(self.mock_message)
         
-        expected = "Hello @mbx and @unknown_user!"
+        expected = "Hello @mbx and @Unknown_user!"
         self.assertEqual(result, expected)
     
     def test_no_mentions(self):
@@ -105,32 +106,34 @@ class TestProcessOriginalContentMentions(TestDiscordUtils):
 class TestGetTrainingAliasToRealMention(TestDiscordUtils):
     
     def test_known_user_gets_correct_mapping_with_dupes(self):
-        """Test that known users get mapped to their actual Discord IDs, handling duplicates"""
-        mentions = set([self.mock_user_mbx, self.mock_user_starqi])
-        result = get_training_alias_to_real_mention(mentions, self.mock_bot_user.name)
+        """Test that known training data users get mapped to their actual Discord IDs, handling duplicates"""
+        mentionable = set([self.mock_user_mbx, self.mock_user_starqi])
+        result = get_response_reverse_mention_map(mentionable, self.mock_bot_user.name)
         expected_mappings = {
-            '@Móglaí Bap': '<@123456789>',          # mbx's ID
-            '@mbx': '<@123456789>',                 # mbx's ID
-            '@starqi': '<@987654321>',              # starqi's ID
-            '@Ellsworth M Toohey': '<@987654321>',  # starqi's ID
+            '@Móglaí Bap': '<@123456789>',          # mbx's ID -- Due to hard corded training data map
+            '@mbx': '<@123456789>',                 # mbx's ID #2 -- Due to hard corded training data map
+            '@Mbx': '<@123456789>',                 # mbx's ID -- Not from training data map, but real Discord display name
+            '@starqi': '<@987654321>',
+            '@Ellsworth M Toohey': '<@987654321>',
+            '@Starqi': '<@987654321>'
         }
         
         result_dict = dict(result)
         for alias, expected_mention in expected_mappings.items():
             self.assertEqual(result_dict[alias], expected_mention)
     
-    def test_unknown_aliases_get_random_mentions(self):
-        """All aliases should map to the unknown user's ID since it's the only one available"""
-        mentions = set([self.mock_user_unknown])
-        result = get_training_alias_to_real_mention(mentions, self.mock_bot_user.name)
+    def test_training_aliases_cannot_map_to_self_therefore_random(self):
+        """Training aliases should map to the unknown user's ID since real targets are not available"""
+        mentionable = set([self.mock_user_unknown])
+        result = get_response_reverse_mention_map(mentionable, self.mock_bot_user.name)
         result_dict = dict(result)
         for alias in TRAINING_ALIAS_TO_DISCORD_USERNAME.keys():
             self.assertEqual(result_dict[alias], '<@555555555>')
 
     def test_bot_user_excluded_from_mentions(self):
         """Test that bot user is excluded from mention mappings"""
-        mentions = set([self.mock_user_mbx, self.mock_bot_user])
-        result = get_training_alias_to_real_mention(mentions, self.mock_bot_user.name)
+        mentionable = set([self.mock_user_mbx, self.mock_bot_user])
+        result = get_response_reverse_mention_map(mentionable, self.mock_bot_user.name)
         # Should only map to mbx, not the bot
         result_dict = dict(result)
         for alias, mention in result_dict.items():
@@ -139,13 +142,13 @@ class TestGetTrainingAliasToRealMention(TestDiscordUtils):
     def test_empty_mentions_returns_empty_list(self):
         """Test that empty mentions list returns empty mapping"""
         mentions = set()
-        result = get_training_alias_to_real_mention(mentions, self.mock_bot_user.name)
+        result = get_response_reverse_mention_map(mentions, self.mock_bot_user.name)
         self.assertEqual(result, [])
     
     def test_only_bot_mentioned_returns_empty_list(self):
         """Test that mentioning only the bot returns empty mapping"""
         mentions = set([self.mock_bot_user])
-        result = get_training_alias_to_real_mention(mentions, self.mock_bot_user.name)
+        result = get_response_reverse_mention_map(mentions, self.mock_bot_user.name)
         self.assertEqual(result, [])
 
 class TestChunkWholeUser(unittest.TestCase):
@@ -238,33 +241,52 @@ class TestProcessResponseContentMentions(TestDiscordUtils):
     
     def test_known_alias_replacement(self):
         """Test that known training aliases get replaced with correct Discord mentions"""
-        mentions = set([self.mock_user_mbx, self.mock_user_starqi])
+        mentionable = set([self.mock_user_mbx, self.mock_user_starqi])
         bot_response = "Hello @Móglaí Bap and @starqi, how are you?"
         
-        result = process_response_content_mentions(mentions, bot_response, self.mock_bot_user.name)
+        result = process_response_content_mentions(mentionable, bot_response, self.mock_bot_user.name)
         
         expected = "Hello <@123456789> and <@987654321>, how are you?"
         self.assertEqual(result, expected)
 
-    def test_unknown_alias_gets_random_mention(self):
-        """Test that unknown aliases get mapped to random available mentions"""
-        mentions = set([self.mock_user_unknown])
-        bot_response = "Hello @Móglaí Bap"  # Known alias but user not mentioned
+    def test_training_alias_targeting_unknown_alias_randomly(self):
+        """Test that training aliases get mapped to random available mention when real target is not available"""
+        mentionable = set([self.mock_user_unknown])
+        bot_response = "Hello @Móglaí Bap"
         
-        result = process_response_content_mentions(mentions, bot_response, self.mock_bot_user.name)
+        result = process_response_content_mentions(mentionable, bot_response, self.mock_bot_user.name)
         
-        # Should map to the unknown user since it's the only one available
         expected = "Hello <@555555555>"
         self.assertEqual(result, expected)
     
     def test_multiple_same_alias_replacement(self):
         """Test that multiple instances of the same alias are all replaced"""
-        mentions = set([self.mock_user_mbx])
+        mentionable = set([self.mock_user_mbx])
         bot_response = "@mbx said hello to @mbx again"
         
-        result = process_response_content_mentions(mentions, bot_response, self.mock_bot_user.name)
+        result = process_response_content_mentions(mentionable, bot_response, self.mock_bot_user.name)
         
         expected = "<@123456789> said hello to <@123456789> again"
+        self.assertEqual(result, expected)
+
+    def test_unknown_alias_targeting_itself(self):
+        """Occurs when you simply tag someone new in the server and LLM starts talking about them"""
+        mentionable = set([self.mock_user_unknown])
+        bot_response = "Hello @Unknown_user"
+        
+        result = process_response_content_mentions(mentionable, bot_response, self.mock_bot_user.name)
+        
+        expected = "Hello <@555555555>"
+        self.assertEqual(result, expected)
+
+    def test_unknown_alias_targeting_itself_not_name(self):
+        """Unknown alias targeting is based off display name, not name"""
+        mentionable = set([self.mock_user_unknown])
+        bot_response = "Hello @unknown_user"
+        
+        result = process_response_content_mentions(mentionable, bot_response, self.mock_bot_user.name)
+        
+        expected = "Hello @unknown_user"
         self.assertEqual(result, expected)
     
     def test_no_aliases_in_response(self):

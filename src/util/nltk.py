@@ -5,6 +5,7 @@ from nltk.tokenize import word_tokenize
 
 nltk.download('stopwords', quiet=False)
 nltk.download('punkt', quiet=False) # Tokenizer
+nltk.download('punkt_tab', quiet=False)
 
 #DEPRECATED: This is stupid for domain-specific words, includes real words messages below
 #nltk.download('wordnet', quiet=False) # Super dictionary from 1980s basically
